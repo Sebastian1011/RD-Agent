@@ -1,17 +1,20 @@
 import os
 import socket
+from typing import TYPE_CHECKING
 
-import docker
 import fire
-import litellm
-from litellm import completion, embedding
-from litellm.utils import ModelResponse
 
 from rdagent.log import rdagent_logger as logger
-from rdagent.utils.env import cleanup_container
+
+if TYPE_CHECKING:
+    from litellm.utils import ModelResponse
 
 
 def check_docker_status() -> None:
+    import docker
+
+    from rdagent.utils.env import cleanup_container
+
     container = None
     try:
         client = docker.from_env()
@@ -49,10 +52,12 @@ def check_and_list_free_ports(start_port=19899, max_ports=10) -> None:
 
 
 def test_chat(chat_model, chat_api_key, chat_api_base):
+    from litellm import completion
+
     logger.info(f"🧪 Testing chat model: {chat_model}")
     try:
         if chat_api_base is None:
-            response: ModelResponse = completion(
+            response: "ModelResponse" = completion(
                 model=chat_model,
                 api_key=chat_api_key,
                 messages=[
@@ -76,6 +81,8 @@ def test_chat(chat_model, chat_api_key, chat_api_base):
 
 
 def test_embedding(embedding_model, embedding_api_key, embedding_api_base):
+    from litellm import embedding
+
     logger.info(f"🧪 Testing embedding model: {embedding_model}")
     try:
         response = embedding(

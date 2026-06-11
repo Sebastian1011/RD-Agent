@@ -116,6 +116,7 @@ celerybeat.pid
 .env*
 *.env
 .venv
+.cache/
 ^env/
 venv/
 ENV/

@@ -1,4 +1,4 @@
-.PHONY: clean deepclean install init-qlib-env dev constraints black isort mypy ruff toml-sort lint pre-commit test-run test build upload docs-autobuild changelog docs-gen docs-mypy docs-coverage docs
+.PHONY: clean deepclean local-dirs install init-qlib-env dev constraints black isort mypy ruff toml-sort lint pre-commit test-run test build upload docs-autobuild changelog docs-gen docs-mypy docs-coverage docs
 #You can modify it according to your terminal
 SHELL := /bin/bash
 
@@ -9,11 +9,28 @@ SHELL := /bin/bash
 # Determine whether to invoke pipenv based on CI environment variable and the availability of pipenv.
 PIPRUN := $(shell [ "$$CI" != "true" ] && command -v pipenv > /dev/null 2>&1 && echo "pipenv run")
 
-# Get the Python version in `major.minor` format, using the environment variable or the virtual environment if exists.
-PYTHON_VERSION := $(shell echo $${PYTHON_VERSION:-$$(python -V 2>&1 | cut -d ' ' -f 2)} | cut -d '.' -f 1,2)
+# Prefer the checkout-local virtual environment whenever it exists.
+PYTHON := $(if $(wildcard .venv/bin/python),$(CURDIR)/.venv/bin/python,$(PIPRUN) python)
+PIP := $(PYTHON) -m pip
+export PATH := $(CURDIR)/.venv/bin:$(PATH)
 
-# Determine the constraints file based on the Python version.
-CONSTRAINTS_FILE := constraints/$(PYTHON_VERSION).txt
+# Get the Python version in `major.minor` format, using the environment variable or the virtual environment if exists.
+PYTHON_VERSION := $(shell echo $${PYTHON_VERSION:-$$($(PYTHON) -V 2>&1 | cut -d ' ' -f 2)} | cut -d '.' -f 1,2)
+
+# Use version-specific constraints when available. Newer Python versions can
+# still install with the latest dependency releases before constraints are
+# generated for them.
+CONSTRAINTS_TARGET := constraints/$(PYTHON_VERSION).txt
+CONSTRAINTS_FILE := $(wildcard $(CONSTRAINTS_TARGET))
+CONSTRAINTS_ARG := $(if $(CONSTRAINTS_FILE),-c $(CONSTRAINTS_FILE))
+
+# Keep installation, test, and application caches inside the checkout.
+LOCAL_CACHE_DIR := $(CURDIR)/.cache
+export PIP_CACHE_DIR := $(LOCAL_CACHE_DIR)/pip
+export TMPDIR := $(LOCAL_CACHE_DIR)/tmp
+export XDG_CACHE_HOME := $(LOCAL_CACHE_DIR)/xdg
+export PREFECT_HOME := $(LOCAL_CACHE_DIR)/prefect
+export MPLCONFIGDIR := $(LOCAL_CACHE_DIR)/matplotlib
 
 # Documentation target directory, will be adapted to specific folder for readthedocs.
 PUBLIC_DIR := $(shell [ "$$READTHEDOCS" = "True" ] && echo "$$READTHEDOCS_OUTPUT/html" || echo "public")
@@ -26,9 +43,16 @@ CHANGELOG_PATH := docs/changelog.md
 # Development Environment Management
 ########################################################################################
 
+local-dirs:
+	mkdir -p $(PIP_CACHE_DIR) $(TMPDIR) $(XDG_CACHE_HOME) $(PREFECT_HOME) $(MPLCONFIGDIR)
+
+# All project commands may create caches or temporary files.
+install init-qlib-env dev constraints black isort mypy ruff toml-sort lint pre-commit test-run test-run-offline test test-offline build upload docs-autobuild changelog release-notes docs-gen docs-mypy docs-coverage docs: | local-dirs
+
 # Remove common intermediate files.
 clean:
 	-rm -rf \
+		$(LOCAL_CACHE_DIR) \
 		$(PUBLIC_DIR) \
 		.coverage \
 		.mypy_cache \
@@ -51,11 +75,11 @@ deepclean: clean
 
 # Install the package in editable mode.
 install:
-	$(PIPRUN) pip install -e . -c $(CONSTRAINTS_FILE)
+	$(PIP) install --no-build-isolation -e . $(CONSTRAINTS_ARG)
 
 # Install the package in editable mode with specific optional dependencies.
-dev-%:
-	$(PIPRUN) pip install -e .[$*] -c $(CONSTRAINTS_FILE)
+dev-%: | local-dirs
+	$(PIP) install --no-build-isolation -e .[$*] $(CONSTRAINTS_ARG)
 
 # Prepare the development environment.
 # Build submodules.
@@ -67,15 +91,15 @@ init-qlib-env:
 	@source $$(conda info --base)/etc/profile.d/conda.sh && conda activate qlibRDAgent && which pip && pip install pyqlib && pip install ruamel-yaml==0.17.21 && pip install torch==2.1.1 && pip install catboost==0.24.3 && conda deactivate
 
 dev:
-	$(PIPRUN) pip install -U pip setuptools wheel
-	$(PIPRUN) pip install -e .[docs,lint,package,test] -c $(CONSTRAINTS_FILE)
-	$(PIPRUN) pip install -U kaggle
+	$(PIP) install -U pip setuptools wheel
+	$(PIP) install --no-build-isolation -e .[docs,lint,package,test] $(CONSTRAINTS_ARG)
+	$(PIP) install -U kaggle
 	if [ "$(CI)" != "true" ] && command -v pre-commit > /dev/null 2>&1; then pre-commit install --hook-type pre-push; fi
 
 # Generate constraints for current Python version.
 constraints: deepclean
 	$(PIPRUN) --python $(PYTHON_VERSION) pip install --upgrade -e .[docs,lint,package,test]
-	$(PIPRUN) pip freeze --exclude-editable > $(CONSTRAINTS_FILE)
+	$(PIP) freeze --exclude-editable > $(CONSTRAINTS_TARGET)
 
 ########################################################################################
 # Lint and pre-commit
@@ -83,17 +107,17 @@ constraints: deepclean
 
 # Check lint with black.
 black:
-	$(PIPRUN) python -m black --check --diff . --extend-exclude "(test/scripts|test/notebook/testfiles|git_ignore_folder|web)" -l 120
+	$(PYTHON) -m black --check --diff . --extend-exclude "(test/scripts|test/notebook/testfiles|git_ignore_folder|web)" -l 120
 
 # Check lint with isort.
 isort:
-	$(PIPRUN) python -m isort --check . -s git_ignore_folder -s test/scripts -s test/notebook/testfiles -s web
+	$(PYTHON) -m isort --check . -s git_ignore_folder -s test/scripts -s test/notebook/testfiles -s web
 
 # Check lint with mypy.
 # First deal with the core folder, and then gradually increase the scope of detection,
 # and eventually realize the detection of the complete project.
 mypy:
-	$(PIPRUN) python -m mypy rdagent/core
+	$(PYTHON) -m mypy rdagent/core
 
 # Check lint with ruff.
 # First deal with the core folder, and then gradually increase the scope of detection,
@@ -120,11 +144,11 @@ pre-commit:
 
 # Auto lint with black.
 auto-black:
-	$(PIPRUN) python -m black . --extend-exclude "(test/scripts|test/notebook/testfiles|git_ignore_folder|.venv|web)" -l 120
+	$(PYTHON) -m black . --extend-exclude "(test/scripts|test/notebook/testfiles|git_ignore_folder|.venv|web)" -l 120
 
 # Auto lint with isort.
 auto-isort:
-	$(PIPRUN) python -m isort . -s git_ignore_folder -s test/scripts -s test/notebook/testfiles -s .venv -s web
+	$(PYTHON) -m isort . -s git_ignore_folder -s test/scripts -s test/notebook/testfiles -s .venv -s web
 
 # Auto lint with toml-sort.
 auto-toml-sort:
@@ -139,25 +163,25 @@ auto-lint: auto-isort auto-black auto-toml-sort
 
 # Clean and run test with coverage.
 test-run:
-	$(PIPRUN) python -m coverage erase
-	$(PIPRUN) python -m coverage run --concurrency=multiprocessing -m pytest --ignore test/scripts
-	$(PIPRUN) python -m coverage combine
+	$(PYTHON) -m coverage erase
+	$(PYTHON) -m coverage run --concurrency=multiprocessing -m pytest --ignore test/scripts
+	$(PYTHON) -m coverage combine
 
 test-run-offline:
 	# some test that does not require api calling
-	$(PIPRUN) python -m coverage erase
-	$(PIPRUN) python -m coverage run --concurrency=multiprocessing -m pytest -m "offline" --ignore test/scripts
-	$(PIPRUN) python -m coverage combine
+	$(PYTHON) -m coverage erase
+	$(PYTHON) -m coverage run --concurrency=multiprocessing -m pytest -m "offline" --ignore test/scripts
+	$(PYTHON) -m coverage combine
 
 # Generate coverage report for terminal and xml.
 # TODO: we may have higher coverage rate if we have more test
 test: test-run
-	$(PIPRUN) python -m coverage report --fail-under 20  # 80
-	$(PIPRUN) python -m coverage xml --fail-under 20  # 80
+	$(PYTHON) -m coverage report --fail-under 20  # 80
+	$(PYTHON) -m coverage xml --fail-under 20  # 80
 
 test-offline: test-run-offline
-	$(PIPRUN) python -m coverage report --fail-under 20  # 80
-	$(PIPRUN) python -m coverage xml --fail-under 20  # 80
+	$(PYTHON) -m coverage report --fail-under 20  # 80
+	$(PYTHON) -m coverage xml --fail-under 20  # 80
 
 ########################################################################################
 # Package
@@ -165,11 +189,11 @@ test-offline: test-run-offline
 
 # Build the package.
 build:
-	$(PIPRUN) python -m build
+	$(PYTHON) -m build
 
 # Upload the package.
 upload:
-	$(PIPRUN) python -m twine upload dist/*
+	$(PYTHON) -m twine upload dist/*
 
 ########################################################################################
 # Documentation
@@ -177,7 +201,7 @@ upload:
 
 # Generate documentation with auto build when changes happen.
 docs-autobuild:
-	$(PIPRUN) python -m sphinx_autobuild docs $(PUBLIC_DIR) \
+	$(PYTHON) -m sphinx_autobuild docs $(PUBLIC_DIR) \
 		--watch README.md \
 		--watch rdagent
 
@@ -202,15 +226,15 @@ release-notes:
 
 # Build documentation only from rdagent.
 docs-gen:
-	$(PIPRUN) python -m sphinx.cmd.build -W docs $(PUBLIC_DIR)
+	$(PYTHON) -m sphinx.cmd.build -W docs $(PUBLIC_DIR)
 
 # Generate mypy reports.
 docs-mypy: docs-gen
-	$(PIPRUN) python -m mypy rdagent test --exclude git_ignore_folder --exclude rdagent/scripts --html-report $(PUBLIC_DIR)/reports/mypy
+	$(PYTHON) -m mypy rdagent test --exclude git_ignore_folder --exclude rdagent/scripts --html-report $(PUBLIC_DIR)/reports/mypy
 
 # Generate html coverage reports with badge.
 docs-coverage: test-run docs-gen
-	$(PIPRUN) python -m coverage html -d $(PUBLIC_DIR)/reports/coverage --fail-under 80
+	$(PYTHON) -m coverage html -d $(PUBLIC_DIR)/reports/coverage --fail-under 80
 	$(PIPRUN) bash scripts/generate-coverage-badge.sh $(PUBLIC_DIR)/_static/badges
 
 # Generate all documentation with reports.
